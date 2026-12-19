@@ -1,0 +1,14 @@
+{
+  "name": "mettleyard",
+  "owner": { "name": "Techflakes" },
+  "metadata": {
+    "description": "Mettleyard plugins for Claude Code"
+  },
+  "plugins": [
+    {
+      "name": "mettleyard",
+      "source": "./plugins/mettleyard",
+      "description": "Show your Claude Code sessions in Mettleyard, next to the work item they belong to."
+    }
+  ]
+}

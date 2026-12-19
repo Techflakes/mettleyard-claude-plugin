@@ -1,0 +1,16 @@
+{
+  "name": "mettleyard",
+  "version": "0.1.0",
+  "description": "Show your Claude Code sessions in Mettleyard, next to the work item they belong to. Private to you until you share one.",
+  "author": { "name": "Techflakes" },
+  "homepage": "https://github.com/Techflakes/mettleyard-claude-plugin",
+  "license": "MIT",
+  "userConfig": {
+    "server": {
+      "type": "string",
+      "title": "Mettleyard address",
+      "description": "The address you open Mettleyard at, for example https://app.mettleyard.com",
+      "default": "http://localhost:3000"
+    }
+  }
+}
