@@ -1,6 +1,6 @@
 {
   "name": "mettleyard",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Show your Claude Code sessions in Mettleyard, next to the work item they belong to. Private to you until you share one.",
   "author": { "name": "Techflakes" },
   "homepage": "https://github.com/Techflakes/mettleyard-claude-plugin",

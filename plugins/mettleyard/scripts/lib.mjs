@@ -10,6 +10,9 @@ const one = (s, max = 200) =>
     .trim()
     .slice(0, max);
 
+/** The server keeps 20 000 characters of a prompt or reply; more is never sent. */
+const TEXT_MAX = 20_000;
+
 const file = (p) => (p ? basename(String(p).replace(/\\/g, '/')) : '');
 
 /** One line for a tool step, and the files it touched. Never the file's content. */
@@ -145,16 +148,18 @@ export function eventFor(kind, hook, env = {}) {
     kind,
     at: new Date().toISOString(),
     ...(hook.cwd && { folder: String(hook.cwd).slice(0, 1000) }),
-    ...(env.branch && { branch: env.branch }),
-    ...(env.item && { item: env.item }),
+    // Within the server's limits, so a long branch or a stray value never loses the event.
+    ...(env.branch && { branch: String(env.branch).slice(0, 250) }),
+    ...(env.item && /^[A-Za-z][A-Za-z0-9]{1,9}-\d{1,7}$/.test(env.item) && { item: env.item }),
   };
+  const long = (t) => String(t ?? '').slice(0, TEXT_MAX);
   switch (kind) {
     case 'start':
       return base;
     case 'prompt':
-      return { ...base, text: String(hook.prompt ?? '') };
+      return { ...base, text: long(hook.prompt) };
     case 'reply':
-      return { ...base, text: String(hook.last_assistant_message ?? '') };
+      return { ...base, text: long(hook.last_assistant_message) };
     case 'notice':
       return { ...base, text: one(hook.message, 500) };
     case 'end':
@@ -175,5 +180,20 @@ export function eventFor(kind, hook, env = {}) {
     }
     default:
       return null;
+  }
+}
+
+/**
+ * The sign-in link to open, or null: only http(s) on the configured server. The link comes from
+ * the server's answer and is never passed through a shell.
+ */
+export function safeLink(url, server) {
+  try {
+    const link = new URL(String(url));
+    if (!/^https?:$/.test(link.protocol)) return null;
+    if (link.origin !== new URL(String(server)).origin) return null;
+    return link.href;
+  } catch {
+    return null;
   }
 }

@@ -36,7 +36,7 @@ Name the item in your branch (`WEB-12-login-fix`) and the session ties to it by 
 
 Set `METTLEYARD_SESSIONS=off` to stop sending, or uninstall the plugin. Revoke the key under **API keys** in your Mettleyard settings.
 
-The hook never blocks Claude Code: if Mettleyard cannot be reached, events are skipped. It needs Node.js 18 or later, which Claude Code already uses.
+The hook never blocks Claude Code: if Mettleyard cannot be reached, events wait on this computer and are sent once it answers again. It needs Node.js 18 or later, which Claude Code already uses.
 
 ## For a whole repository
 

@@ -12,13 +12,15 @@ import {
   readFileSync,
   writeFileSync,
   appendFileSync,
+  readdirSync,
   renameSync,
+  statSync,
   rmSync,
   existsSync,
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { eventFor, gitBranch } from './lib.mjs';
+import { eventFor, gitBranch, safeLink } from './lib.mjs';
 
 const kind = process.argv[2] ?? '';
 const server = (
@@ -63,19 +65,22 @@ async function post(path, body, key) {
       ...(key && { authorization: `Bearer ${key}` }),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(5000),
   });
 }
 
 function openBrowser(url) {
   if (process.env.METTLEYARD_NO_BROWSER) return;
   try {
+    // Only a link on the configured server, and never through a shell.
+    const safe = safeLink(url, server);
+    if (!safe) return;
     const [cmd, args] =
       process.platform === 'win32'
-        ? ['cmd', ['/c', 'start', '', url]]
+        ? ['rundll32', ['url.dll,FileProtocolHandler', safe]]
         : process.platform === 'darwin'
-          ? ['open', [url]]
-          : ['xdg-open', [url]];
+          ? ['open', [safe]]
+          : ['xdg-open', [safe]];
     spawn(cmd, args, { stdio: 'ignore', detached: true, windowsHide: true }).unref();
   } catch {
     /* no browser here: the link is in the message */
@@ -140,8 +145,8 @@ async function send(conn, event) {
   } catch {
     return false;
   }
-  // A revoked key, or a workspace left: connect again at the next session (nothing to retry).
-  if (res.status === 401 || res.status === 403) {
+  // A revoked key, a workspace left or renamed: connect again at the next session.
+  if (res.status === 401 || res.status === 403 || res.status === 404) {
     save({});
     return true;
   }
@@ -150,25 +155,18 @@ async function send(conn, event) {
   return res.ok;
 }
 
-/** Send, keeping the event on this computer when the server cannot take it now. */
+/** How long one hook may spend resending; hooks get 15 seconds, the start hook waits for none. */
+const FLUSH_BUDGET_MS = kind === 'start' ? 0 : 7000;
+const started = Date.now();
+
+/** Send in order after what is waiting; keep the event on this computer if it cannot go now. */
 async function sendOrKeep(conn, event) {
-  if (await send(conn, event)) {
-    await flushQueue(conn);
-    return;
-  }
-  queue(event);
+  await flushQueue(conn);
+  if (existsSync(queueFile) || !(await send(conn, event))) queue(event);
 }
 
-async function flushQueue(conn) {
-  if (!existsSync(queueFile)) return;
-  // Claim the queue first, so two hooks running at once never send it twice.
-  const claimed = `${queueFile}.${process.pid}`;
-  try {
-    renameSync(queueFile, claimed);
-  } catch {
-    return;
-  }
-  const events = readFileSync(claimed, 'utf8')
+function readQueue(path) {
+  return readFileSync(path, 'utf8')
     .split('\n')
     .filter(Boolean)
     .map((l) => {
@@ -179,14 +177,61 @@ async function flushQueue(conn) {
       }
     })
     .filter(Boolean);
-  rmSync(claimed, { force: true });
-  for (const [i, e] of events.entries()) {
-    if (!(await send(conn, e))) {
-      // Still down: keep this one and the rest for the next hook.
-      for (const rest of events.slice(i)) queue(rest);
-      return;
+}
+
+/** Put events back at the front of the queue, in order. */
+function requeue(events) {
+  if (!events.length) return;
+  const later = existsSync(queueFile) ? readFileSync(queueFile, 'utf8') : '';
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(queueFile, events.map((e) => `${JSON.stringify(e)}\n`).join('') + later, {
+    mode: 0o600,
+  });
+}
+
+/** Queues claimed by a hook that was stopped midway (older than a minute) go back in line. */
+function adoptLeftovers() {
+  try {
+    for (const name of readdirSync(dataDir)) {
+      if (!/^queue\.jsonl\.\d+$/.test(name)) continue;
+      const path = join(dataDir, name);
+      if (Date.now() - statSync(path).mtimeMs < 60_000) continue;
+      const events = readQueue(path);
+      rmSync(path, { force: true });
+      requeue(events);
     }
+  } catch {
+    /* best effort */
   }
+}
+
+async function flushQueue(conn) {
+  if (Date.now() - started >= FLUSH_BUDGET_MS) return;
+  adoptLeftovers();
+  if (!existsSync(queueFile)) return;
+  // Claim the queue first, so two hooks running at once never send it twice.
+  const claimed = `${queueFile}.${process.pid}`;
+  try {
+    renameSync(queueFile, claimed);
+  } catch {
+    return;
+  }
+  const events = readQueue(claimed);
+  let i = 0;
+  while (i < events.length && Date.now() - started < FLUSH_BUDGET_MS) {
+    if (!(await send(conn, events[i]))) break;
+    i++;
+    // What is left stays on disk, so a hook stopped midway loses nothing.
+    writeFileSync(
+      claimed,
+      events
+        .slice(i)
+        .map((e) => `${JSON.stringify(e)}\n`)
+        .join(''),
+    );
+  }
+  rmSync(claimed, { force: true });
+  requeue(events.slice(i));
 }
 
 async function main() {
@@ -210,7 +255,6 @@ async function main() {
   if (conn.pending && conn.pending.expiresAt > Date.now()) {
     const done = await finishConnect(conn);
     if (done) {
-      await flushQueue(done);
       await sendOrKeep(done, event);
       return;
     }
