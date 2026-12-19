@@ -12,6 +12,7 @@ import {
   readFileSync,
   writeFileSync,
   appendFileSync,
+  renameSync,
   rmSync,
   existsSync,
 } from 'node:fs';
@@ -127,20 +128,47 @@ function queue(event) {
   }
 }
 
+/** Send one event; false when it should be tried again later (server down or failing). */
 async function send(conn, event) {
-  const res = await post(
-    `/api/v1/workspaces/${encodeURIComponent(conn.workspace)}/sessions/events`,
-    event,
-    conn.key,
-  );
-  // A revoked key, or a workspace left: connect again at the next session.
-  if (res.status === 401 || res.status === 403) save({});
+  let res;
+  try {
+    res = await post(
+      `/api/v1/workspaces/${encodeURIComponent(conn.workspace)}/sessions/events`,
+      event,
+      conn.key,
+    );
+  } catch {
+    return false;
+  }
+  // A revoked key, or a workspace left: connect again at the next session (nothing to retry).
+  if (res.status === 401 || res.status === 403) {
+    save({});
+    return true;
+  }
+  // Refused as invalid: retrying would not help.
+  if (res.status >= 400 && res.status < 500 && res.status !== 429) return true;
   return res.ok;
+}
+
+/** Send, keeping the event on this computer when the server cannot take it now. */
+async function sendOrKeep(conn, event) {
+  if (await send(conn, event)) {
+    await flushQueue(conn);
+    return;
+  }
+  queue(event);
 }
 
 async function flushQueue(conn) {
   if (!existsSync(queueFile)) return;
-  const events = readFileSync(queueFile, 'utf8')
+  // Claim the queue first, so two hooks running at once never send it twice.
+  const claimed = `${queueFile}.${process.pid}`;
+  try {
+    renameSync(queueFile, claimed);
+  } catch {
+    return;
+  }
+  const events = readFileSync(claimed, 'utf8')
     .split('\n')
     .filter(Boolean)
     .map((l) => {
@@ -151,8 +179,14 @@ async function flushQueue(conn) {
       }
     })
     .filter(Boolean);
-  rmSync(queueFile, { force: true });
-  for (const e of events) await send(conn, e);
+  rmSync(claimed, { force: true });
+  for (const [i, e] of events.entries()) {
+    if (!(await send(conn, e))) {
+      // Still down: keep this one and the rest for the next hook.
+      for (const rest of events.slice(i)) queue(rest);
+      return;
+    }
+  }
 }
 
 async function main() {
@@ -170,14 +204,14 @@ async function main() {
     conn = {};
   }
   if (conn.key && conn.workspace) {
-    await send(conn, event);
+    await sendOrKeep(conn, event);
     return;
   }
   if (conn.pending && conn.pending.expiresAt > Date.now()) {
     const done = await finishConnect(conn);
     if (done) {
       await flushQueue(done);
-      await send(done, event);
+      await sendOrKeep(done, event);
       return;
     }
     queue(event);
