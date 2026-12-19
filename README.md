@@ -17,6 +17,10 @@ When it asks for the Mettleyard address, give the address you open Mettleyard at
 
 Start a new session. Claude Code shows a link and a code. Open the link, check the code, pick the workspace your sessions go to, and approve. That's all: your sessions show under **Sessions** from then on.
 
+### In VS Code (or JetBrains)
+
+The editor extensions have no `/plugin` command. Add the settings below (under "For a whole repository") to `~/.claude/settings.json` for just you, or to the repository's `.claude/settings.json`, then reload the window and start a new session.
+
 ## Tie a session to an item
 
 Name the item in your branch (`WEB-12-login-fix`) and the session ties to it by itself. You can also set `METTLEYARD_ITEM=WEB-12`, or pick the item on the Sessions page.
@@ -36,7 +40,7 @@ The hook never blocks Claude Code: if Mettleyard cannot be reached, events are s
 
 ## For a whole repository
 
-Add this to the repository's `.claude/settings.json`. Each person still approves their own code.
+Add this to the repository's `.claude/settings.json` (or your own `~/.claude/settings.json`). Each person still approves their own code.
 
 ```json
 {
