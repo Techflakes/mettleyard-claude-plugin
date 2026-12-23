@@ -1,6 +1,6 @@
 {
   "name": "mettleyard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Show your Claude Code sessions in Mettleyard, next to the work item they belong to. Private to you until you share one.",
   "author": {
     "name": "Techflakes"
@@ -22,8 +22,8 @@
     },
     "listen_minutes": {
       "type": "number",
-      "title": "Keep listening after Claude stops (minutes)",
-      "description": "With messages from the web on: how long a stopped session waits for one before you get the prompt back (0 to 30). 0 means messages wait for Claude's next step or your next prompt.",
+      "title": "Wait for web messages after Claude finishes (minutes)",
+      "description": "When Claude finishes, keep checking Mettleyard this long, so a message you send from the web starts it again. The terminal stays busy while it waits. 0 means don't wait: messages arrive at Claude's next step or your next prompt. At most 30.",
       "default": 0
     }
   }

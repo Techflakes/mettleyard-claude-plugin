@@ -34,7 +34,7 @@ Name the item in your branch (`WEB-12-login-fix`) and the session ties to it by 
 
 ## Message your session from the web
 
-Off unless you turn it on. Open `/plugin`, choose **mettleyard** and turn on **Take messages from the web**. Then what you type in the box under your session in Mettleyard reaches Claude in that session on this computer. It arrives at Claude's next step or your next prompt, or when Claude stops: Claude is then asked to go on with your message. Set **Keep listening after Claude stops** (0 to 30 minutes) to let a stopped session wait for one. While it listens the session counts as busy, so keep it short if you also type in the terminal.
+Off unless you turn it on. Open `/plugin`, choose **mettleyard** and turn on **Take messages from the web**. Then what you type in the box under your session in Mettleyard reaches Claude in that session on this computer. It arrives at Claude's next step or your next prompt, or when Claude stops: Claude is then asked to go on with your message. Set **Wait for web messages after Claude finishes** (0 to 30 minutes) to keep a finished session checking for one, so a message you send while away starts Claude again. While it listens the session counts as busy, so keep it short if you also type in the terminal.
 
 Only you can message your own sessions, from your browser sign-in; keys, teammates and agents cannot. A message that is not taken within an hour is dropped.
 
