@@ -1,6 +1,6 @@
 {
   "name": "mettleyard",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Show your Claude Code sessions in Mettleyard, next to the work item they belong to. Private to you until you share one.",
   "author": {
     "name": "Techflakes"
@@ -20,10 +20,22 @@
       "description": "Let messages you type on a session's page in Mettleyard reach Claude in that session, on this computer. Only you can send them. Off unless you turn it on.",
       "default": false
     },
+    "listen_always": {
+      "type": "boolean",
+      "title": "Always reachable from the web while the terminal is open",
+      "description": "After every turn, keep checking Mettleyard until a message from the web arrives, so you can reach Claude from the web at any time. The terminal shows it as busy: press Esc there when you want to type yourself. Needs Take messages from the web.",
+      "default": false
+    },
+    "background_resume": {
+      "type": "boolean",
+      "title": "Reachable from the web after you close the terminal",
+      "description": "When you close a session, a small background program on this computer keeps checking Mettleyard for a day. A message from the web resumes the session without a terminal (claude -p --resume), and its steps and reply show on the page. It stops when you open the session again. Tools that need your approval in the terminal are not allowed there. Needs Take messages from the web.",
+      "default": false
+    },
     "listen_minutes": {
       "type": "number",
-      "title": "Wait for web messages after Claude finishes (minutes)",
-      "description": "When Claude finishes, keep checking Mettleyard this long, so a message you send from the web starts it again. When Claude asks you a question, wait this long for your answer from the web before asking in the terminal. The terminal stays busy while it waits. 0 means don't wait: messages arrive at Claude's next step or your next prompt. At most 30.",
+      "title": "Wait for web messages after Claude finishes (minutes, when not always reachable)",
+      "description": "Without Always reachable: after Claude finishes, keep checking Mettleyard this long (0 to 30 minutes). Also how long a question Claude asks waits for your answer from the web before showing in the terminal. 0 means don't wait.",
       "default": 0
     }
   }

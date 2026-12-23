@@ -34,7 +34,14 @@ Name the item in your branch (`WEB-12-login-fix`) and the session ties to it by 
 
 ## Message your session from the web
 
-Off unless you turn it on. Open `/plugin`, choose **mettleyard** and turn on **Take messages from the web**. Then what you type in the box under your session in Mettleyard reaches Claude in that session on this computer. It arrives at Claude's next step or your next prompt, or when Claude stops: Claude is then asked to go on with your message. Set **Wait for web messages after Claude finishes** (0 to 30 minutes) to keep a finished session checking for one, so a message you send while away starts Claude again. While it listens the session counts as busy, so keep it short if you also type in the terminal.
+Off unless you turn it on. Open `/plugin`, choose **mettleyard** and turn on **Take messages from the web**. Then what you type in the box under your session in Mettleyard reaches Claude in that session on this computer: at Claude's next step, at your next prompt, or when Claude finishes (it is then asked to go on with your message).
+
+Claude Code only checks at those moments. To reach a session at any time, turn on one or both of these:
+
+- **Always reachable from the web while the terminal is open**: after every turn, the session keeps checking for a message from the web, and one starts Claude within seconds. The terminal shows it as busy; press Esc there when you want to type yourself.
+- **Reachable from the web after you close the terminal**: when you close a session, a small background program keeps checking for a day. A message from the web resumes the session without a terminal (`claude -p --resume`), and its steps and reply show on the page. It stops when you open the session again. Tools that need your approval in the terminal are not allowed while it runs this way.
+
+Without either, **Wait for web messages after Claude finishes** (0 to 30 minutes) keeps a finished session checking for that long.
 
 When Claude asks you a question with choices, the question shows on the session's page right away, with its options as buttons. Pick one there or type an answer. With a wait set, the terminal holds the question that long for an answer from the web, then asks it as usual; with 0 it asks in the terminal at once and an answer from the web reaches Claude at its next step.
 

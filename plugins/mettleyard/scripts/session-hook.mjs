@@ -307,6 +307,30 @@ const webMessages = optionOn(
 const listenFor = listenMs(
   process.env.CLAUDE_PLUGIN_OPTION_LISTEN_MINUTES ?? process.env.METTLEYARD_LISTEN_MINUTES,
 );
+/** Keep listening after every turn until a message comes or the person presses Esc. */
+const listenAlways = optionOn(
+  process.env.CLAUDE_PLUGIN_OPTION_LISTEN_ALWAYS ?? process.env.METTLEYARD_LISTEN_ALWAYS,
+);
+/** When the terminal closes, a watcher resumes the session for messages from the web. */
+const backgroundResume = optionOn(
+  process.env.CLAUDE_PLUGIN_OPTION_BACKGROUND_RESUME ?? process.env.METTLEYARD_BACKGROUND_RESUME,
+);
+/** Set for a session the watcher resumed: it never listens or starts another watcher. */
+const inBackground = process.env.METTLEYARD_BACKGROUND === '1';
+/** Poll every 3 seconds at first, then every 10 seconds, for as long as `ms`. */
+async function listen(conn, sessionId, ms) {
+  const start = Date.now();
+  let messages = [];
+  while (!messages.length && Date.now() - start < ms) {
+    await new Promise((r) => setTimeout(r, Date.now() - start < 600_000 ? 3000 : 10_000));
+    messages = await takeMessages(conn, sessionId);
+  }
+  return messages;
+}
+const safeId = (id) =>
+  String(id ?? '')
+    .replace(/[^A-Za-z0-9-]/g, '_')
+    .slice(0, 120);
 
 /** One ask for the messages waiting for this session; an empty list when it cannot ask. */
 async function takeMessages(conn, sessionId) {
@@ -355,12 +379,9 @@ async function inject(hook) {
   }
   const sessionId = String(hook.session_id).slice(0, 200);
   let messages = await takeMessages(conn, sessionId);
-  if (!messages.length && event === 'Stop' && listenFor > 0) {
-    const until = Date.now() + listenFor;
-    while (!messages.length && Date.now() < until) {
-      await new Promise((r) => setTimeout(r, 3000));
-      messages = await takeMessages(conn, sessionId);
-    }
+  const wait = inBackground ? 0 : listenAlways ? Infinity : listenFor;
+  if (!messages.length && event === 'Stop' && wait > 0) {
+    messages = await listen(conn, sessionId, wait);
   }
   const out = injectOutput(event, messages);
   if (out) process.stdout.write(JSON.stringify(out));
@@ -373,21 +394,139 @@ async function inject(hook) {
  * lets the question show in the terminal as usual.
  */
 async function answerFromWeb(conn, hook) {
-  if (!webMessages || listenFor <= 0 || !hook.session_id) return;
+  // Resumed in the background nobody sees the terminal: wait up to 30 minutes for the web.
+  const wait = inBackground ? 30 * 60_000 : listenFor;
+  if (!webMessages || wait <= 0 || !hook.session_id) return;
   const sessionId = String(hook.session_id).slice(0, 200);
-  const until = Date.now() + listenFor;
   let messages = await takeMessages(conn, sessionId);
-  while (!messages.length && Date.now() < until) {
-    await new Promise((r) => setTimeout(r, 3000));
-    messages = await takeMessages(conn, sessionId);
-  }
+  if (!messages.length) messages = await listen(conn, sessionId, wait);
   const out = injectOutput('PreToolUse', messages);
   if (out) process.stdout.write(JSON.stringify(out));
 }
 
+const WATCH_LIFE_MS = Number(process.env.METTLEYARD_WATCH_MS) || 24 * 3_600_000;
+const WATCH_POLL_MS = Number(process.env.METTLEYARD_WATCH_POLL_MS) || 10_000;
+const watchFile = (id) => join(dataDir, 'marks', `${safeId(id)}.watch`);
+
+/** The terminal closed: start a watcher for this session, detached from Claude Code. */
+function startWatcher(hook) {
+  const id = String(hook.session_id ?? '');
+  if (!/^[A-Za-z0-9-]{1,200}$/.test(id)) return;
+  if (String(hook.reason ?? '') === 'clear') return; // the terminal goes on with a new session
+  try {
+    mkdirSync(join(dataDir, 'marks'), { recursive: true });
+    const child = spawn(process.execPath, [process.argv[1], 'watch'], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: {
+        ...process.env,
+        METTLEYARD_WATCH_SESSION: id,
+        METTLEYARD_WATCH_CWD: String(hook.cwd || process.cwd()),
+      },
+    });
+    child.unref();
+  } catch {
+    /* best effort */
+  }
+}
+
+/** The session is open again in a terminal: its watcher stops. */
+function stopWatcher(id) {
+  const file = watchFile(id);
+  try {
+    const pid = Number(readFileSync(file, 'utf8'));
+    rmSync(file, { force: true });
+    if (pid > 0 && pid !== process.pid) process.kill(pid);
+  } catch {
+    /* no watcher */
+  }
+}
+
+/** Resume the session without a terminal (`claude -p --resume`), the message on stdin. */
+function runClaude(id, cwd, text) {
+  const custom = process.env.METTLEYARD_CLAUDE;
+  const args = ['-p', '--resume', id];
+  const [cmd, argv] =
+    custom && /\.m?js$/.test(custom)
+      ? [process.execPath, [custom, ...args]]
+      : [custom || 'claude', args];
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(cmd, argv, {
+        cwd,
+        stdio: ['pipe', 'ignore', 'ignore'],
+        windowsHide: true,
+        // On Windows `claude` is a .cmd shim; the arguments are fixed and the id is checked.
+        shell: process.platform === 'win32' && !custom,
+        env: { ...process.env, METTLEYARD_BACKGROUND: '1', METTLEYARD_FROM_WEB: '1' },
+      });
+    } catch {
+      resolve();
+      return;
+    }
+    const kill = setTimeout(() => child.kill(), 2 * 3_600_000);
+    child.on('error', () => {
+      clearTimeout(kill);
+      resolve();
+    });
+    child.on('exit', () => {
+      clearTimeout(kill);
+      resolve();
+    });
+    child.stdin.end(text);
+  });
+}
+
+/**
+ * The watcher: while the terminal is closed, ask for messages every 10 seconds; each one resumes
+ * the session in the background, and its steps and reply show on the page through these hooks.
+ * It stops when the session opens in a terminal again, another watcher takes over, or a day
+ * passes without a message.
+ */
+async function watch() {
+  const id = String(process.env.METTLEYARD_WATCH_SESSION ?? '');
+  const cwd = String(process.env.METTLEYARD_WATCH_CWD ?? process.cwd());
+  if (!/^[A-Za-z0-9-]{1,200}$/.test(id)) return;
+  const conn = readJsonFile(configFile) ?? {};
+  if (!conn.key || !conn.workspace || (conn.server && conn.server !== server)) return;
+  const file = watchFile(id);
+  const mine = () => {
+    try {
+      return readFileSync(file, 'utf8') === String(process.pid);
+    } catch {
+      return false;
+    }
+  };
+  writeFileSync(file, String(process.pid));
+  let until = Date.now() + WATCH_LIFE_MS;
+  while (Date.now() < until && mine()) {
+    const messages = await takeMessages(conn, id);
+    if (messages.length) {
+      const texts = messages.map((m) => String(m?.text ?? '').trim()).filter(Boolean);
+      if (texts.length) await runClaude(id, cwd, texts.join('\n\n'));
+      until = Date.now() + WATCH_LIFE_MS;
+      continue;
+    }
+    await new Promise((r) => setTimeout(r, WATCH_POLL_MS));
+  }
+  if (mine()) rmSync(file, { force: true });
+}
+
 async function main() {
   if (process.env.METTLEYARD_SESSIONS === 'off') return;
+  if (kind === 'watch') {
+    await watch();
+    return;
+  }
   const hook = await readStdin();
+  if (kind === 'start' && !inBackground && hook.session_id) stopWatcher(hook.session_id);
+  if (kind === 'end' && webMessages && backgroundResume && !inBackground && hook.session_id) {
+    startWatcher(hook);
+  }
+  // A prompt the watcher gave: the server recorded it already as a message from the web.
+  if (kind === 'prompt' && process.env.METTLEYARD_FROM_WEB === '1') return;
   if (kind === 'inject') {
     await inject(hook);
     return;

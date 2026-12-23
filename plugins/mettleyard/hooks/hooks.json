@@ -91,7 +91,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" inject",
-            "timeout": 1830
+            "timeout": 86400
           }
         ]
       }
