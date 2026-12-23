@@ -160,6 +160,9 @@ export function eventFor(kind, hook, env = {}) {
       return { ...base, text: long(hook.prompt) };
     case 'reply':
       return { ...base, text: long(hook.last_assistant_message) };
+    case 'say':
+      // Something Claude wrote between steps, at the time the transcript gives.
+      return { ...base, text: long(hook.text), ...(hook.at && { at: String(hook.at) }) };
     case 'notice':
       return { ...base, text: one(hook.message, 500) };
     case 'end':
@@ -184,6 +187,56 @@ export function eventFor(kind, hook, env = {}) {
 }
 
 /**
+ * What Claude wrote between steps: assistant text blocks in the session transcript after byte
+ * `offset`. Only whole lines are read (Claude Code may be writing the last one). Without `all`,
+ * text after the last tool call stays for later (it may become the final reply, which Stop
+ * sends), so the returned offset ends at that tool call. Never tool inputs or outputs.
+ */
+export function transcriptTexts(path, offset = 0, all = false) {
+  let buf;
+  try {
+    buf = readFileSync(String(path));
+  } catch {
+    return { texts: [], offset };
+  }
+  if (offset > buf.length) offset = 0; // a new or rewritten transcript
+  const end = buf.lastIndexOf(0x0a) + 1;
+  if (end <= offset) return { texts: [], offset };
+  const texts = [];
+  let pending = [];
+  let pos = offset;
+  let done = offset;
+  for (const raw of buf.subarray(offset, end).toString('utf8').split('\n')) {
+    const lineEnd = pos + Buffer.byteLength(raw, 'utf8') + 1;
+    pos = lineEnd;
+    let entry;
+    try {
+      entry = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (entry?.type !== 'assistant' || entry.isSidechain) continue;
+    const content = Array.isArray(entry.message?.content) ? entry.message.content : [];
+    let tool = false;
+    for (const block of content) {
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+        pending.push({
+          text: block.text.trim().slice(0, TEXT_MAX),
+          ...(typeof entry.timestamp === 'string' && { at: entry.timestamp }),
+        });
+      } else if (block?.type === 'tool_use') tool = true;
+    }
+    // A line is consumed whole, so a line that holds a tool call ends what may be sent now.
+    if (tool || all) {
+      texts.push(...pending);
+      pending = [];
+      done = lineEnd;
+    }
+  }
+  return { texts, offset: done };
+}
+
+/**
  * The sign-in link to open, or null: only http(s) on the configured server. The link comes from
  * the server's answer and is never passed through a shell.
  */
@@ -196,4 +249,37 @@ export function safeLink(url, server) {
   } catch {
     return null;
   }
+}
+
+/** A yes/no plugin option as Claude Code passes it in the environment. */
+export function optionOn(value) {
+  return /^(true|1|on|yes)$/i.test(String(value ?? '').trim());
+}
+
+/** How long a stopped session listens for messages from the web: 0 to 30 minutes. */
+export function listenMs(value) {
+  const n = Number(String(value ?? '').trim());
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 30) * 60_000 : 0;
+}
+
+/**
+ * What a hook prints to hand messages from the web to Claude (MTLYRD-240), or null. After a
+ * tool step or a prompt they are added context; at Stop, Claude is asked to go on with them.
+ */
+export function injectOutput(hookEvent, messages) {
+  const texts = (Array.isArray(messages) ? messages : [])
+    .map((m) => String(m?.text ?? '').trim())
+    .filter(Boolean);
+  if (!texts.length) return null;
+  const body = texts.length === 1 ? texts[0] : texts.map((t, i) => `${i + 1}. ${t}`).join('\n\n');
+  const said =
+    `${texts.length === 1 ? 'A message' : `${texts.length} messages`} from me (the person you ` +
+    `are working with), sent from Mettleyard on the web while you were working:\n\n${body}`;
+  if (hookEvent === 'Stop' || hookEvent === 'SubagentStop') {
+    return { decision: 'block', reason: said };
+  }
+  if (hookEvent === 'PostToolUse' || hookEvent === 'UserPromptSubmit') {
+    return { hookSpecificOutput: { hookEventName: hookEvent, additionalContext: said } };
+  }
+  return null;
 }

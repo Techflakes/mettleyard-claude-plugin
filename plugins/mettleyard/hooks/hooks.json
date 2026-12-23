@@ -19,6 +19,11 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" prompt",
             "async": true,
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" inject",
+            "timeout": 5
           }
         ]
       }
@@ -31,6 +36,11 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" tool",
             "async": true,
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" inject",
+            "timeout": 5
           }
         ]
       }
@@ -55,6 +65,11 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" reply",
             "async": true,
             "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" inject",
+            "timeout": 1830
           }
         ]
       }

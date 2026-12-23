@@ -1,8 +1,10 @@
 {
   "name": "mettleyard",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Show your Claude Code sessions in Mettleyard, next to the work item they belong to. Private to you until you share one.",
-  "author": { "name": "Techflakes" },
+  "author": {
+    "name": "Techflakes"
+  },
   "homepage": "https://github.com/Techflakes/mettleyard-claude-plugin",
   "license": "MIT",
   "userConfig": {
@@ -11,6 +13,18 @@
       "title": "Mettleyard address",
       "description": "The address you open Mettleyard at, for example https://app.mettleyard.com",
       "default": "http://localhost:3000"
+    },
+    "web_messages": {
+      "type": "boolean",
+      "title": "Take messages from the web",
+      "description": "Let messages you type on a session's page in Mettleyard reach Claude in that session, on this computer. Only you can send them. Off unless you turn it on.",
+      "default": false
+    },
+    "listen_minutes": {
+      "type": "number",
+      "title": "Keep listening after Claude stops (minutes)",
+      "description": "With messages from the web on: how long a stopped session waits for one before you get the prompt back (0 to 30). 0 means messages wait for Claude's next step or your next prompt.",
+      "default": 0
     }
   }
 }

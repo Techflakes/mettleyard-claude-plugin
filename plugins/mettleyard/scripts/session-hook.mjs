@@ -20,7 +20,15 @@ import {
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { eventFor, gitBranch, safeLink } from './lib.mjs';
+import {
+  eventFor,
+  gitBranch,
+  injectOutput,
+  listenMs,
+  optionOn,
+  safeLink,
+  transcriptTexts,
+} from './lib.mjs';
 
 const kind = process.argv[2] ?? '';
 const server = (
@@ -57,7 +65,7 @@ async function readStdin() {
   }
 }
 
-async function post(path, body, key) {
+async function post(path, body, key, timeoutMs = 5000) {
   return fetch(`${server}${path}`, {
     method: 'POST',
     headers: {
@@ -65,7 +73,7 @@ async function post(path, body, key) {
       ...(key && { authorization: `Bearer ${key}` }),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 }
 
@@ -234,14 +242,139 @@ async function flushQueue(conn) {
   requeue(events.slice(i));
 }
 
+/** Wait for the lock up to `waitMs`; a lock older than 30 seconds was left by a stopped hook. */
+async function lock(dir, waitMs) {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    try {
+      mkdirSync(dir);
+      return true;
+    } catch {
+      try {
+        if (Date.now() - statSync(dir).mtimeMs > 30_000)
+          rmSync(dir, { recursive: true, force: true });
+      } catch {
+        /* gone already */
+      }
+    }
+    if (Date.now() >= until) return false;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+/**
+ * What Claude wrote between steps since the last hook, as `say` events (MTLYRD-238). A tool step
+ * sends text up to its tool call; Stop sends the rest, less the final reply it sends itself.
+ */
+async function saysFor(hook, env, step) {
+  if ((kind !== 'tool' && kind !== 'reply') || !hook.transcript_path || !hook.session_id) return [];
+  const id = String(hook.session_id)
+    .replace(/[^A-Za-z0-9-]/g, '_')
+    .slice(0, 120);
+  const marks = join(dataDir, 'marks');
+  const markFile = join(marks, `${id}.json`);
+  const lockDir = join(marks, `${id}.lock`);
+  try {
+    mkdirSync(marks, { recursive: true });
+    if (!(await lock(lockDir, kind === 'reply' ? 3000 : 0))) return [];
+    try {
+      const mark = readJsonFile(markFile);
+      const path = String(hook.transcript_path);
+      const from = mark && mark.path === path ? Number(mark.offset) || 0 : 0;
+      const { texts, offset } = transcriptTexts(path, from, kind === 'reply');
+      writeFileSync(markFile, JSON.stringify({ path, offset }), { mode: 0o600 });
+      const final = String(hook.last_assistant_message ?? '').trim();
+      const kept = kind === 'reply' && final ? texts.filter((t) => t.text !== final) : texts;
+      // Never after the step or reply it came before, whatever the clocks say.
+      const at = (t) => (t.at && Date.parse(t.at) < Date.parse(step.at) ? t.at : step.at);
+      return kept
+        .map((t) => eventFor('say', { ...hook, text: t.text, at: at(t) }, env))
+        .filter(Boolean);
+    } finally {
+      rmSync(lockDir, { recursive: true, force: true });
+    }
+  } catch {
+    return [];
+  }
+}
+
+/** Messages from the web are taken only when the person turned them on on this computer. */
+const webMessages = optionOn(
+  process.env.CLAUDE_PLUGIN_OPTION_WEB_MESSAGES ?? process.env.METTLEYARD_WEB_MESSAGES,
+);
+const listenFor = listenMs(
+  process.env.CLAUDE_PLUGIN_OPTION_LISTEN_MINUTES ?? process.env.METTLEYARD_LISTEN_MINUTES,
+);
+
+/** One ask for the messages waiting for this session; an empty list when it cannot ask. */
+async function takeMessages(conn, sessionId) {
+  try {
+    const res = await post(
+      `/api/v1/workspaces/${encodeURIComponent(conn.workspace)}/sessions/messages/take`,
+      { sessionId },
+      conn.key,
+      3000,
+    );
+    if (!res.ok) return [];
+    const { data } = await res.json();
+    return Array.isArray(data?.messages) ? data.messages : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * MTLYRD-240: hand messages typed on the session's page to Claude. A tool step asks at most every
+ * 5 seconds; a prompt always asks; Stop asks, then keeps listening as long as the person chose.
+ * Prints nothing when messages are off, not connected or nothing is waiting.
+ */
+async function inject(hook) {
+  if (!webMessages || !hook.session_id) return;
+  const conn = readJsonFile(configFile) ?? {};
+  if (!conn.key || !conn.workspace || (conn.server && conn.server !== server)) return;
+  const event = String(hook.hook_event_name ?? '');
+  const id = String(hook.session_id)
+    .replace(/[^A-Za-z0-9-]/g, '_')
+    .slice(0, 120);
+  const marks = join(dataDir, 'marks');
+  const asked = join(marks, `${id}.asked`);
+  if (event === 'PostToolUse') {
+    try {
+      if (Date.now() - statSync(asked).mtimeMs < 5000) return;
+    } catch {
+      /* never asked yet */
+    }
+  }
+  try {
+    mkdirSync(marks, { recursive: true });
+    writeFileSync(asked, '');
+  } catch {
+    /* best effort */
+  }
+  const sessionId = String(hook.session_id).slice(0, 200);
+  let messages = await takeMessages(conn, sessionId);
+  if (!messages.length && event === 'Stop' && listenFor > 0) {
+    const until = Date.now() + listenFor;
+    while (!messages.length && Date.now() < until) {
+      await new Promise((r) => setTimeout(r, 3000));
+      messages = await takeMessages(conn, sessionId);
+    }
+  }
+  const out = injectOutput(event, messages);
+  if (out) process.stdout.write(JSON.stringify(out));
+}
+
 async function main() {
   if (process.env.METTLEYARD_SESSIONS === 'off') return;
   const hook = await readStdin();
-  const event = eventFor(kind, hook, {
-    branch: gitBranch(hook.cwd || process.cwd()),
-    item: process.env.METTLEYARD_ITEM,
-  });
+  if (kind === 'inject') {
+    await inject(hook);
+    return;
+  }
+  const env = { branch: gitBranch(hook.cwd || process.cwd()), item: process.env.METTLEYARD_ITEM };
+  const event = eventFor(kind, hook, env);
   if (!event) return;
+  const says = await saysFor(hook, env, event);
 
   let conn = readJsonFile(configFile) ?? {};
   // Another address in the settings: the old key belongs to another server.
@@ -249,16 +382,16 @@ async function main() {
     conn = {};
   }
   if (conn.key && conn.workspace) {
-    await sendOrKeep(conn, event);
+    for (const e of [...says, event]) await sendOrKeep(conn, e);
     return;
   }
   if (conn.pending && conn.pending.expiresAt > Date.now()) {
     const done = await finishConnect(conn);
     if (done) {
-      await sendOrKeep(done, event);
+      for (const e of [...says, event]) await sendOrKeep(done, e);
       return;
     }
-    queue(event);
+    for (const e of [...says, event]) queue(e);
     if (kind === 'start') {
       process.stdout.write(
         JSON.stringify({
@@ -281,6 +414,12 @@ async function main() {
   );
 }
 
+// Exit 0 whatever happened. Let Node finish on its own: process.exit() while a connection is
+// still closing can crash Node on Windows (a libuv assertion). Open keep-alive connections
+// would hold it up, so a timer ends it soon after.
 main()
   .catch(() => {})
-  .finally(() => process.exit(0));
+  .finally(() => {
+    process.exitCode = 0;
+    setTimeout(() => process.exit(0), 1500).unref();
+  });
