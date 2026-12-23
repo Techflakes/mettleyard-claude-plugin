@@ -55,12 +55,70 @@ export function describeTool(name, input = {}) {
       return { text: `Started a helper: ${one(i.description, 80)}`, files: [] };
     case 'TodoWrite':
       return { text: 'Updated the to-do list', files: [] };
+    case 'AskUserQuestion':
+      return { text: askText(i), files: [] };
     default: {
       const mcp = /^mcp__(.+?)__(.+)$/.exec(tool);
       if (mcp) return { text: `Used ${mcp[1]}: ${mcp[2].replace(/_/g, ' ')}`, files: [] };
       return { text: `Used ${one(tool, 60) || 'a tool'}`, files: [] };
     }
   }
+}
+
+/** A label for a question or an option: one line, without the marks `askText` uses. */
+const label = (s, max) =>
+  one(s, max)
+    .replace(/[[\]|;]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * Claude's questions to the person (AskUserQuestion) in a shape the session page can lay out:
+ * `Asked: Question one? [Option A | Option B]; Question two? [Yes | No]`.
+ */
+export function askText(input = {}) {
+  const qs = Array.isArray(input?.questions) ? input.questions.slice(0, 6) : [];
+  const parts = qs
+    .map((q) => {
+      const opts = (Array.isArray(q?.options) ? q.options : [])
+        .slice(0, 8)
+        .map((o) => label(typeof o === 'string' ? o : o?.label, 80))
+        .filter(Boolean);
+      const text = label(q?.question, 300);
+      return text ? `${text}${opts.length ? ` [${opts.join(' | ')}]` : ''}` : '';
+    })
+    .filter(Boolean);
+  return parts.length ? `Asked: ${parts.join('; ')}` : 'Asked you a question';
+}
+
+/** What the person chose for Claude's questions, from the tool's result, or a plain line. */
+export function answerText(response) {
+  const answers = response && typeof response === 'object' ? response.answers : null;
+  if (answers && typeof answers === 'object') {
+    const picked = Object.values(answers)
+      .map((a) => label(Array.isArray(a) ? a.join(', ') : a, 200))
+      .filter(Boolean);
+    if (picked.length) return `Answered: ${picked.join('; ')}`;
+  }
+  return 'Answered in the terminal';
+}
+
+/**
+ * Text Claude Code puts in the prompt itself, not something the person typed: a background
+ * task finishing, a reminder. Returns a short note for it, or null for a real prompt.
+ */
+export function systemPrompt(prompt) {
+  const p = String(prompt ?? '').trimStart();
+  if (p.startsWith('<task-notification>')) {
+    const summary = /<summary>([\s\S]*?)<\/summary>/.exec(p)?.[1];
+    const status = /<status>([\s\S]*?)<\/status>/.exec(p)?.[1];
+    return one(
+      `A background task ${status ? one(status, 40) : 'finished'}${summary ? `: ${summary}` : ''}`,
+      300,
+    );
+  }
+  if (/^<(system-reminder|local-command-stdout|local-command-caveat)>/.test(p)) return '';
+  return null;
 }
 
 /** Test counts in a command's output (Vitest, Jest, Playwright, pytest), or null. */
@@ -156,8 +214,14 @@ export function eventFor(kind, hook, env = {}) {
   switch (kind) {
     case 'start':
       return base;
-    case 'prompt':
+    case 'prompt': {
+      // A background task's notice is not the person talking: no prompt for it.
+      if (systemPrompt(hook.prompt) !== null) return null;
       return { ...base, text: long(hook.prompt) };
+    }
+    case 'ask':
+      // Before Claude's question shows in the terminal, so the page can show it too.
+      return { ...base, kind: 'tool', tool: 'AskUserQuestion', text: askText(hook.tool_input) };
     case 'reply':
       return { ...base, text: long(hook.last_assistant_message) };
     case 'say':
@@ -168,7 +232,10 @@ export function eventFor(kind, hook, env = {}) {
     case 'end':
       return { ...base, text: one(hook.reason, 100) };
     case 'tool': {
-      const { text, files } = describeTool(hook.tool_name, hook.tool_input);
+      const { text, files } =
+        hook.tool_name === 'AskUserQuestion'
+          ? { text: answerText(hook.tool_response), files: [] }
+          : describeTool(hook.tool_name, hook.tool_input);
       const tests =
         hook.tool_name === 'Bash' || hook.tool_name === 'PowerShell'
           ? parseTests(toolOutput(hook.tool_response))
@@ -277,6 +344,16 @@ export function injectOutput(hookEvent, messages) {
     `are working with), sent from Mettleyard on the web while you were working:\n\n${body}`;
   if (hookEvent === 'Stop' || hookEvent === 'SubagentStop') {
     return { decision: 'block', reason: said };
+  }
+  if (hookEvent === 'PreToolUse') {
+    // An answer to Claude's question given on the web: the terminal question is not needed.
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: `${said}\n\n(This answers the question you were about to ask; do not ask it again.)`,
+      },
+    };
   }
   if (hookEvent === 'PostToolUse' || hookEvent === 'UserPromptSubmit') {
     return { hookSpecificOutput: { hookEventName: hookEvent, additionalContext: said } };

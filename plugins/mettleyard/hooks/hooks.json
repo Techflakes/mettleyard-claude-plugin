@@ -28,6 +28,18 @@
         ]
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" ask",
+            "timeout": 1830
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "hooks": [

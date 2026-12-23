@@ -4,7 +4,8 @@
 // The first session asks you to connect: open the link it shows and approve the code.
 //
 // It never blocks Claude Code: every failure is swallowed, it exits 0, and it prints nothing
-// except the connect message at the start of a session.
+// except the connect message at the start of a session, and messages from the web when you
+// turned those on.
 
 import { spawn } from 'node:child_process';
 import {
@@ -267,7 +268,12 @@ async function lock(dir, waitMs) {
  * sends text up to its tool call; Stop sends the rest, less the final reply it sends itself.
  */
 async function saysFor(hook, env, step) {
-  if ((kind !== 'tool' && kind !== 'reply') || !hook.transcript_path || !hook.session_id) return [];
+  if (
+    (kind !== 'tool' && kind !== 'ask' && kind !== 'reply') ||
+    !hook.transcript_path ||
+    !hook.session_id
+  )
+    return [];
   const id = String(hook.session_id)
     .replace(/[^A-Za-z0-9-]/g, '_')
     .slice(0, 120);
@@ -364,6 +370,25 @@ async function inject(hook) {
   if (out) process.stdout.write(JSON.stringify(out));
 }
 
+/**
+ * Claude is about to ask the person a question (AskUserQuestion). The page already shows it;
+ * when messages from the web are on and the person chose to keep listening, wait that long for an
+ * answer typed there. An answer stops the terminal question and goes to Claude instead; none
+ * lets the question show in the terminal as usual.
+ */
+async function answerFromWeb(conn, hook) {
+  if (!webMessages || listenFor <= 0 || !hook.session_id) return;
+  const sessionId = String(hook.session_id).slice(0, 200);
+  const until = Date.now() + listenFor;
+  let messages = await takeMessages(conn, sessionId);
+  while (!messages.length && Date.now() < until) {
+    await new Promise((r) => setTimeout(r, 3000));
+    messages = await takeMessages(conn, sessionId);
+  }
+  const out = injectOutput('PreToolUse', messages);
+  if (out) process.stdout.write(JSON.stringify(out));
+}
+
 async function main() {
   if (process.env.METTLEYARD_SESSIONS === 'off') return;
   const hook = await readStdin();
@@ -383,6 +408,7 @@ async function main() {
   }
   if (conn.key && conn.workspace) {
     for (const e of [...says, event]) await sendOrKeep(conn, e);
+    if (kind === 'ask') await answerFromWeb(conn, hook);
     return;
   }
   if (conn.pending && conn.pending.expiresAt > Date.now()) {

@@ -36,6 +36,10 @@ Name the item in your branch (`WEB-12-login-fix`) and the session ties to it by 
 
 Off unless you turn it on. Open `/plugin`, choose **mettleyard** and turn on **Take messages from the web**. Then what you type in the box under your session in Mettleyard reaches Claude in that session on this computer. It arrives at Claude's next step or your next prompt, or when Claude stops: Claude is then asked to go on with your message. Set **Wait for web messages after Claude finishes** (0 to 30 minutes) to keep a finished session checking for one, so a message you send while away starts Claude again. While it listens the session counts as busy, so keep it short if you also type in the terminal.
 
+When Claude asks you a question with choices, the question shows on the session's page right away, with its options as buttons. Pick one there or type an answer. With a wait set, the terminal holds the question that long for an answer from the web, then asks it as usual; with 0 it asks in the terminal at once and an answer from the web reaches Claude at its next step.
+
+Background task notices (a task finishing) are not shown as things you said.
+
 Only you can message your own sessions, from your browser sign-in; keys, teammates and agents cannot. A message that is not taken within an hour is dropped.
 
 ## Turn it off
