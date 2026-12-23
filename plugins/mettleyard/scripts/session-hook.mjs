@@ -268,11 +268,7 @@ async function lock(dir, waitMs) {
  * sends text up to its tool call; Stop sends the rest, less the final reply it sends itself.
  */
 async function saysFor(hook, env, step) {
-  if (
-    (kind !== 'tool' && kind !== 'ask' && kind !== 'reply') ||
-    !hook.transcript_path ||
-    !hook.session_id
-  )
+  if (!['tool', 'pre', 'ask', 'reply'].includes(kind) || !hook.transcript_path || !hook.session_id)
     return [];
   const id = String(hook.session_id)
     .replace(/[^A-Za-z0-9-]/g, '_')
@@ -397,6 +393,15 @@ async function main() {
     return;
   }
   const env = { branch: gitBranch(hook.cwd || process.cwd()), item: process.env.METTLEYARD_ITEM };
+  if (kind === 'pre') {
+    // A step is starting: what Claude said before it goes now, not when the step ends.
+    if (hook.tool_name === 'AskUserQuestion') return; // the `ask` hook sends those
+    const conn = readJsonFile(configFile) ?? {};
+    if (!conn.key || !conn.workspace || (conn.server && conn.server !== server)) return;
+    const says = await saysFor(hook, env, { at: new Date().toISOString() });
+    for (const e of says) await sendOrKeep(conn, e);
+    return;
+  }
   const event = eventFor(kind, hook, env);
   if (!event) return;
   const says = await saysFor(hook, env, event);
