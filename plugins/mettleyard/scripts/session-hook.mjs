@@ -26,6 +26,7 @@ import {
   gitBranch,
   injectOutput,
   listenMs,
+  memoryContext,
   optionOn,
   safeLink,
   transcriptTexts,
@@ -161,7 +162,37 @@ async function send(conn, event) {
   }
   // Refused as invalid: retrying would not help.
   if (res.status >= 400 && res.status < 500 && res.status !== 429) return true;
+  // MTLYRD-242: a start answers with what the workspace remembers about the work.
+  if (res.ok && event.kind === 'start') {
+    try {
+      startMemory = (await res.json())?.data?.memory ?? null;
+    } catch {
+      startMemory = null;
+    }
+  }
   return res.ok;
+}
+
+/** What the server remembered about the work, from this hook's start event (MTLYRD-242). */
+let startMemory = null;
+/** Hand Claude what is remembered when a session starts, unless turned off on this computer. */
+const recallAtStart = !/^(false|0|off|no)$/i.test(
+  String(
+    process.env.CLAUDE_PLUGIN_OPTION_RECALL_AT_START ??
+      process.env.METTLEYARD_RECALL_AT_START ??
+      '',
+  ).trim(),
+);
+
+/** At SessionStart: the remembered facts as context for Claude, when there are any. */
+function giveStartMemory() {
+  const context = recallAtStart ? memoryContext(startMemory) : '';
+  if (!context) return;
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context },
+    }),
+  );
 }
 
 /** How long one hook may spend resending; hooks get 15 seconds, the start hook waits for none. */
@@ -553,6 +584,7 @@ async function main() {
   if (conn.key && conn.workspace) {
     for (const e of [...says, event]) await sendOrKeep(conn, e);
     if (kind === 'ask') await answerFromWeb(conn, hook);
+    if (kind === 'start') giveStartMemory();
     return;
   }
   if (conn.pending && conn.pending.expiresAt > Date.now()) {

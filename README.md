@@ -49,6 +49,12 @@ Background task notices (a task finishing) are not shown as things you said.
 
 Only you can message your own sessions, from your browser sign-in; keys, teammates and agents cannot. A message that is not taken within an hour is dropped.
 
+## Memory
+
+When a session starts on a work item (from its branch, such as `WEB-12-login`), the plugin gives Claude what your workspace remembers about that item: at most six facts, shown to Claude as facts to check, not instructions. Turn **Tell Claude what the team remembers** off in `/plugin` to start sessions without them.
+
+When a session ends, Mettleyard suggests what is worth remembering from it, using your workspace's AI credit. It skips anything already remembered. The suggestions wait on the session's page for you alone to keep or drop. Nothing is remembered without your click, and an owner or admin can turn this off for the workspace on the Memory page.
+
 ## Turn it off
 
 Set `METTLEYARD_SESSIONS=off` to stop sending, or uninstall the plugin. Revoke the key under **API keys** in your Mettleyard settings.
