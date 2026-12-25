@@ -18,17 +18,21 @@ import {
   statSync,
   rmSync,
   existsSync,
+  utimesSync,
 } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import {
+  addTranscriptUsage,
   eventFor,
   gitBranch,
+  helperTranscripts,
   injectOutput,
   listenMs,
   memoryContext,
   optionOn,
   safeLink,
+  sumUsage,
   transcriptTexts,
 } from './lib.mjs';
 
@@ -256,6 +260,14 @@ async function flushQueue(conn) {
   } catch {
     return;
   }
+  // A rename keeps the old mtime: mark the claim as fresh, or a hook running
+  // alongside would take it for an abandoned one and send it a second time.
+  try {
+    const now = new Date();
+    utimesSync(claimed, now, now);
+  } catch {
+    /* best effort */
+  }
   const events = readQueue(claimed);
   let i = 0;
   while (i < events.length && Date.now() - started < FLUSH_BUDGET_MS) {
@@ -328,6 +340,49 @@ async function saysFor(hook, env, step) {
     }
   } catch {
     return [];
+  }
+}
+
+/** Token counts go with replies and the end, unless turned off on this computer (MTLYRD-243). */
+const reportTokens = !/^(false|0|off|no)$/i.test(
+  String(
+    process.env.CLAUDE_PLUGIN_OPTION_REPORT_TOKENS ?? process.env.METTLEYARD_REPORT_TOKENS ?? '',
+  ).trim(),
+);
+
+/**
+ * The session's running token totals per model, from its transcript and its helper agents'
+ * (MTLYRD-243). Each file is read from where the last call stopped. Numbers only.
+ */
+function usageFor(hook) {
+  if (!reportTokens || !['reply', 'end'].includes(kind) || !hook.transcript_path) return null;
+  if (!hook.session_id) return null;
+  const id = String(hook.session_id)
+    .replace(/[^A-Za-z0-9-]/g, '_')
+    .slice(0, 120);
+  const marks = join(dataDir, 'marks');
+  const stateFile = join(marks, `${id}.usage.json`);
+  try {
+    mkdirSync(marks, { recursive: true });
+    const saved = readJsonFile(stateFile) ?? {};
+    const files = saved.files && typeof saved.files === 'object' ? saved.files : {};
+    const path = String(hook.transcript_path);
+    const list = (dir) => {
+      try {
+        return readdirSync(dir);
+      } catch {
+        return [];
+      }
+    };
+    const next = {};
+    for (const f of [path, ...helperTranscripts(path, list)]) {
+      next[f] = addTranscriptUsage(f, files[f]);
+    }
+    writeFileSync(stateFile, JSON.stringify({ files: next }), { mode: 0o600 });
+    const usage = sumUsage(Object.values(next).map((s) => s.totals));
+    return Object.keys(usage).length ? usage : null;
+  } catch {
+    return null;
   }
 }
 
@@ -572,8 +627,10 @@ async function main() {
     for (const e of says) await sendOrKeep(conn, e);
     return;
   }
-  const event = eventFor(kind, hook, env);
-  if (!event) return;
+  const found = eventFor(kind, hook, env);
+  if (!found) return;
+  const usage = usageFor(hook);
+  const event = usage ? { ...found, usage } : found;
   const says = await saysFor(hook, env, event);
 
   let conn = readJsonFile(configFile) ?? {};

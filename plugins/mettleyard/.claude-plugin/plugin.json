@@ -1,6 +1,6 @@
 {
   "name": "mettleyard",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Show your Claude Code sessions in Mettleyard, next to the work item they belong to. Private to you until you share one.",
   "author": {
     "name": "Techflakes"
@@ -42,6 +42,12 @@
       "type": "boolean",
       "title": "Tell Claude what the team remembers",
       "description": "When a session starts on a work item, give Claude what the workspace remembers about it (at most 6 facts, shown to Claude as facts to check, not instructions). Turn off to start every session without them.",
+      "default": true
+    },
+    "report_tokens": {
+      "type": "boolean",
+      "title": "Show token use in Mettleyard",
+      "description": "Send the number of tokens each turn used (input, output, cache, per model; never text) so the session, its work item and your workspace's AI usage page can show them. Turn off to send none.",
       "default": true
     }
   }

@@ -55,6 +55,10 @@ When a session starts on a work item (from its branch, such as `WEB-12-login`), 
 
 When a session ends, Mettleyard suggests what is worth remembering from it, using your workspace's AI credit. It skips anything already remembered. The suggestions wait on the session's page for you alone to keep or drop. Nothing is remembered without your click, and an owner or admin can turn this off for the workspace on the Memory page.
 
+## Token use
+
+With each reply and at the end, the plugin sends how many tokens the session has used so far, per model: input, output, cache writes and reads, thinking, and web searches and fetches. It reads them from the session's transcript on your computer, helper agents included. It sends numbers only, never text. You see them on the session; your teammates see them only if you share the session. Owners and admins see totals per person, project and item on the workspace's AI usage page. These tokens are paid by your own Claude plan or API key, never by the workspace's AI credit. The cost shown is an estimate at API prices. Turn **Show token use in Mettleyard** off in `/plugin` to send none.
+
 ## Turn it off
 
 Set `METTLEYARD_SESSIONS=off` to stop sending, or uninstall the plugin. Revoke the key under **API keys** in your Mettleyard settings.
