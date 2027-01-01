@@ -206,6 +206,44 @@ export function gitBranch(cwd) {
 }
 
 /** The event the server stores for one hook call, or null when there is nothing to send. */
+const isHelperTool = (name) => name === 'Agent' || name === 'Task';
+const helperId = (v) =>
+  String(v ?? '')
+    .replace(/[^A-Za-z0-9_.:-]/g, '_')
+    .slice(0, 120);
+/** How much of a helper's report is kept. */
+const REPORT_MAX = 4000;
+
+/** A helper's report as text: a string, a list of text blocks, or a response that holds one. */
+export function helperReport(v) {
+  if (typeof v === 'string') return v;
+  if (Array.isArray(v))
+    return v
+      .map((b) => (typeof b === 'string' ? b : typeof b?.text === 'string' ? b.text : ''))
+      .filter(Boolean)
+      .join('\n');
+  if (v && typeof v === 'object') return helperReport(v.content ?? v.message ?? v.result ?? '');
+  return '';
+}
+
+/**
+ * MTLYRD-273: which helper a hook belongs to. A hook fired inside a helper carries the helper's
+ * `agent_id`; `env.helpers` maps that to the id its start was recorded under (the Agent
+ * call's `tool_use_id`), when the plugin saw the launch.
+ */
+export function helperOf(hook, env = {}) {
+  if (!hook.agent_id) return '';
+  return helperId(env.helpers?.[String(hook.agent_id)] ?? hook.agent_id);
+}
+
+/** For a helper launched in the background: its agent id and the Agent call that started it. */
+export function helperLaunch(hook) {
+  const r = hook.tool_response;
+  if (!isHelperTool(hook.tool_name) || !r || typeof r !== 'object') return null;
+  if (r.status !== 'async_launched' || !r.agentId || !hook.tool_use_id) return null;
+  return { agentId: String(r.agentId), id: helperId(hook.tool_use_id) };
+}
+
 export function eventFor(kind, hook, env = {}) {
   const sessionId = String(hook.session_id ?? '').slice(0, 200);
   if (!sessionId) return null;
@@ -239,7 +277,51 @@ export function eventFor(kind, hook, env = {}) {
       return { ...base, text: one(hook.message, 500) };
     case 'end':
       return { ...base, text: one(hook.reason, 100) };
+    case 'helper-start': {
+      // MTLYRD-273: a helper is starting (PreToolUse on Agent), under the call's own id.
+      if (!isHelperTool(hook.tool_name) || !hook.tool_use_id) return null;
+      return {
+        ...base,
+        kind: 'tool',
+        tool: 'Agent',
+        text: describeTool(hook.tool_name, hook.tool_input).text,
+        helper: helperId(hook.tool_use_id),
+      };
+    }
+    case 'helper-stop': {
+      // A helper ended (SubagentStop), with the last thing it wrote.
+      const helper = helperOf(hook, env);
+      if (!helper) return null;
+      return {
+        ...base,
+        kind: 'tool',
+        tool: 'HelperDone',
+        text: helperReport(hook.last_assistant_message).slice(0, REPORT_MAX),
+        helper,
+      };
+    }
     case 'tool': {
+      if (isHelperTool(hook.tool_name) && hook.tool_use_id) {
+        // Its start went out before it ran. In the background there is nothing more to say
+        // yet; in the foreground this is its end, with its report.
+        if (hook.tool_response?.status === 'async_launched') return null;
+        return {
+          ...base,
+          tool: 'HelperDone',
+          text: helperReport(hook.tool_response).slice(0, REPORT_MAX),
+          helper: helperId(hook.tool_use_id),
+        };
+      }
+      const inside = helperOf(hook, env);
+      if (hook.tool_name === 'SubagentHandback' && inside) {
+        // The helper hands its report back itself.
+        return {
+          ...base,
+          tool: 'HelperDone',
+          text: helperReport(hook.tool_input?.message).slice(0, REPORT_MAX),
+          helper: inside,
+        };
+      }
       const { text, files } =
         hook.tool_name === 'AskUserQuestion'
           ? { text: answerText(hook.tool_response), files: [] }
@@ -254,6 +336,8 @@ export function eventFor(kind, hook, env = {}) {
         text,
         ...(files.length && { files }),
         ...(tests && { tests }),
+        // A step a helper took, not the main session.
+        ...(inside && { helper: inside }),
       };
     }
     default:

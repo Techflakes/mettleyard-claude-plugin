@@ -26,6 +26,7 @@ import {
   addTranscriptUsage,
   eventFor,
   gitBranch,
+  helperLaunch,
   helperTranscripts,
   injectOutput,
   listenMs,
@@ -600,6 +601,31 @@ async function watch() {
   if (mine()) rmSync(file, { force: true });
 }
 
+/** MTLYRD-273: helpers launched in the background in this session: agent id -> the id of its start. */
+function helpersFile(sessionId) {
+  const id = String(sessionId ?? '')
+    .replace(/[^A-Za-z0-9-]/g, '_')
+    .slice(0, 120);
+  return id ? join(dataDir, 'helpers', `${id}.json`) : null;
+}
+function helpersSeen(sessionId) {
+  const file = helpersFile(sessionId);
+  return (file && readJsonFile(file)) || {};
+}
+function rememberHelper(sessionId, launch) {
+  const file = helpersFile(sessionId);
+  if (!file) return;
+  try {
+    mkdirSync(join(dataDir, 'helpers'), { recursive: true });
+    const seen = helpersSeen(sessionId);
+    // A long session starts many helpers: keep the newest two hundred.
+    const kept = Object.entries({ ...seen, [launch.agentId]: launch.id }).slice(-200);
+    writeFileSync(file, JSON.stringify(Object.fromEntries(kept)), { mode: 0o600 });
+  } catch {
+    /* the helper still shows; only its end may not be matched to its start */
+  }
+}
+
 async function main() {
   if (process.env.METTLEYARD_SESSIONS === 'off') return;
   if (kind === 'watch') {
@@ -625,8 +651,15 @@ async function main() {
     if (!conn.key || !conn.workspace || (conn.server && conn.server !== server)) return;
     const says = await saysFor(hook, env, { at: new Date().toISOString() });
     for (const e of says) await sendOrKeep(conn, e);
+    // MTLYRD-273: a helper's start goes out now, so it shows as working while it runs.
+    const started = eventFor('helper-start', hook, env);
+    if (started) await sendOrKeep(conn, started);
     return;
   }
+  // MTLYRD-273: which helper a step belongs to, and the helpers launched in the background.
+  env.helpers = helpersSeen(hook.session_id);
+  const launch = helperLaunch(hook);
+  if (launch) rememberHelper(hook.session_id, launch);
   const found = eventFor(kind, hook, env);
   if (!found) return;
   const usage = usageFor(hook);

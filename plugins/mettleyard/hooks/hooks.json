@@ -67,6 +67,18 @@
         ]
       }
     ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook.mjs\" helper-stop",
+            "async": true,
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "Notification": [
       {
         "hooks": [
